@@ -141,6 +141,20 @@ test("email verification and password reset tokens are single-use and reset revo
     assert.equal(user.rowCount, 1);
     const userId = user.rows[0].id;
 
+    const disabledOrganizationId = randomUUID();
+    await database.query(
+      'INSERT INTO "Organization" ("id", "name", "slug", "isActive", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, NOW(), NOW())',
+      [disabledOrganizationId, "Disabled Workspace", `disabled-${Date.now()}`],
+    );
+    await database.query(
+      'INSERT INTO "Membership" ("id", "userId", "organizationId", "role", "isActive", "pendingEmailVerification", "createdAt", "updatedAt") VALUES ($1, $2, $3, \'MEMBER\', false, false, NOW(), NOW())',
+      [randomUUID(), userId, disabledOrganizationId],
+    );
+    await database.query(
+      'UPDATE "Membership" SET "isActive" = false, "pendingEmailVerification" = true WHERE "userId" = $1 AND "organizationId" <> $2',
+      [userId, disabledOrganizationId],
+    );
+
     const verificationToken = `${randomUUID()}-${randomUUID()}`;
     await database.query(
       'INSERT INTO "AccountActionToken" ("id", "userId", "purpose", "tokenHash", "expiresAt", "createdAt") VALUES ($1, $2, \'EMAIL_VERIFICATION\', $3, NOW() + INTERVAL \'1 hour\', NOW())',
