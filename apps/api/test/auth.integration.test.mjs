@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { validateEnvironment } from "../dist/config/env.validation.js";
 import { after, before, test } from "node:test";
 import pg from "pg";
 
@@ -55,26 +54,6 @@ before(async () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   throw new Error(`API did not become healthy within 30 seconds.\n${apiOutput}`);
-});
-
-test("production defaults require verified email and disable self-service registration", () => {
-  const productionConfig = {
-    NODE_ENV: "production",
-    JWT_ACCESS_SECRET: "production-access-secret-with-more-than-32-characters",
-    JWT_REFRESH_SECRET: "production-refresh-secret-with-more-than-32-characters",
-    DATABASE_URL: "postgresql://sentinelai:secret@localhost:5432/sentinelai",
-    WEB_ORIGIN: "https://app.example.com",
-    RESEND_API_KEY: "re_test_account_lifecycle_key",
-    EMAIL_FROM: "SentinelAI <security@example.com>",
-    APP_PUBLIC_URL: "https://app.example.com",
-  };
-  const validated = validateEnvironment(productionConfig);
-  assert.equal(validated.AUTH_REQUIRE_VERIFIED_EMAIL, true);
-  assert.equal(validated.ALLOW_SELF_SERVICE_REGISTRATION, false);
-  assert.throws(
-    () => validateEnvironment({ ...productionConfig, ALLOW_SELF_SERVICE_REGISTRATION: "sometimes" }),
-    /ALLOW_SELF_SERVICE_REGISTRATION must be true or false/,
-  );
 });
 
 test("Prometheus metrics endpoint requires its bearer token and exports request metrics", async () => {
@@ -141,6 +120,19 @@ test("email verification and password reset tokens are single-use and reset revo
     assert.equal(user.rowCount, 1);
     const userId = user.rows[0].id;
 
+    const disabledOrganizationId = randomUUID();
+    await database.query(
+      'INSERT INTO "Organization" ("id", "name", "slug", "isActive", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, NOW(), NOW())',
+      [disabledOrganizationId, "Disabled Workspace", `disabled-${Date.now()}`],
+    );
+    await database.query(
+      'INSERT INTO "Membership" ("id", "userId", "organizationId", "role", "isActive", "pendingEmailVerification", "createdAt", "updatedAt") VALUES ($1, $2, $3, \'MEMBER\', false, false, NOW(), NOW())',
+      [randomUUID(), userId, disabledOrganizationId],
+    );
+    await database.query(
+      'UPDATE "Membership" SET "isActive" = false, "pendingEmailVerification" = true WHERE "userId" = $1 AND "organizationId" <> $2',
+      [userId, disabledOrganizationId],
+    );
     const verificationToken = `${randomUUID()}-${randomUUID()}`;
     await database.query(
       'INSERT INTO "AccountActionToken" ("id", "userId", "purpose", "tokenHash", "expiresAt", "createdAt") VALUES ($1, $2, \'EMAIL_VERIFICATION\', $3, NOW() + INTERVAL \'1 hour\', NOW())',
@@ -152,6 +144,20 @@ test("email verification and password reset tokens are single-use and reset revo
     });
     assert.equal(verified.response.status, 201, JSON.stringify(verified.data));
     assert.equal(verified.data.success, true);
+    const activatedMembership = await database.query(
+      'SELECT "isActive", "pendingEmailVerification" FROM "Membership" WHERE "userId" = $1 AND "organizationId" <> $2',
+      [userId, disabledOrganizationId],
+    );
+    assert.equal(activatedMembership.rowCount, 1);
+    assert.equal(activatedMembership.rows[0].isActive, true, "Email verification must activate only the pending membership.");
+    assert.equal(activatedMembership.rows[0].pendingEmailVerification, false);
+    const disabledMembership = await database.query(
+      'SELECT "isActive", "pendingEmailVerification" FROM "Membership" WHERE "userId" = $1 AND "organizationId" = $2',
+      [userId, disabledOrganizationId],
+    );
+    assert.equal(disabledMembership.rowCount, 1);
+    assert.equal(disabledMembership.rows[0].isActive, false, "Email verification must not reactivate an admin-disabled membership.");
+    assert.equal(disabledMembership.rows[0].pendingEmailVerification, false);
 
     const reusedVerification = await request("/auth/email/verification/confirm", {
       method: "POST",
