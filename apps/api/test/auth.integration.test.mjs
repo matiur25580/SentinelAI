@@ -145,8 +145,8 @@ test("email verification and password reset tokens are single-use and reset revo
     assert.equal(verified.response.status, 201, JSON.stringify(verified.data));
     assert.equal(verified.data.success, true);
     const activatedMembership = await database.query(
-      'SELECT "isActive", "pendingEmailVerification" FROM "Membership" WHERE "userId" = $1',
-      [userId],
+      'SELECT "isActive", "pendingEmailVerification" FROM "Membership" WHERE "userId" = $1 AND "organizationId" <> $2',
+      [userId, disabledOrganizationId],
     );
     assert.equal(activatedMembership.rowCount, 1);
     assert.equal(activatedMembership.rows[0].isActive, true, "Email verification must activate only the pending membership.");
