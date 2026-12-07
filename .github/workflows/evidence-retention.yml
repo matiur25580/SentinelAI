@@ -33,4 +33,4 @@ jobs:
           curl --fail-with-body --silent --show-error --max-time 480 \
             --request POST \
             --header "x-evidence-retention-token: $RETENTION_TOKEN" \
-            "$API_URL/internal/evidence-retention/run"
+            "$API_URL/api/v1/internal/evidence-retention/run"
